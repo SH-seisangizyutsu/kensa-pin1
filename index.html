@@ -1565,6 +1565,7 @@ $('#btn-menu').onclick = e => {
   const m = $('#menu');
   if (!m.hidden) { m.hidden = true; return; }
   m.innerHTML = `<button data-m="report">報告書を保存<small>図面＋写真付き一覧（HTML）。開いて印刷→PDFにもできます</small></button>
+    <button data-m="img">報告書を画像で保存（KIZUKU用）<small>A4を1ページずつ画像（JPEG）に。スマホは「写真」に保存できます</small></button>
     <button data-m="csv">一覧表を保存<small>Excelで開けるCSV</small></button>
     <button data-act="add-sheet">図面を追加<small>PDF・画像</small></button>
     <button data-m="sheet">図面の名前・階を変更<small>いま表示している図面</small></button>
@@ -1577,7 +1578,7 @@ document.addEventListener('click', e => { const m = $('#menu'); if (!m.hidden &&
 $('#menu').addEventListener('click', async e => {
   const k = e.target.closest('[data-m]')?.dataset.m; if (!k) return;
   $('#menu').hidden = true;
-  if (k === 'report' || k === 'csv') exportDialog(k);
+  if (k === 'report' || k === 'csv' || k === 'img') exportDialog(k);
   else if (k === 'sheet') sheetDialog();
   else if (k === 'info') infoDialog();
   else if (k === 'zone') { if (S.view !== 'plan') setView('plan'); if (!S.zoneMode) $('#btn-zone').click(); }
@@ -1627,12 +1628,12 @@ function exportDialog(kind) {
   const picked = () => S.pins.filter(p => (!sel.size || sel.has(p.area)) && (!$('#x-open').checked || p.status === 'open'));
   const tag = () => [...sel].join('・') + ($('#x-open').checked ? '_未是正' : '');
   m.innerHTML = `<form class="dlg" id="f-exp">
-    <h3>${kind === 'report' ? '報告書' : '一覧表（CSV）'}を保存・送る</h3>
+    <h3>${kind === 'report' ? '報告書を保存・送る' : kind === 'img' ? '報告書を画像で保存（KIZUKU用）' : '一覧表（CSV）を保存・送る'}</h3>
     <div><div class="lbl">床・壁・建具などで絞り込む（選ばなければ全部）</div>
       <div class="chips">${areas.map(a => `<button type="button" class="chip" data-ar="${esc(a)}">${esc(a)}</button>`).join('') || '<span class="hint">指摘がまだありません</span>'}</div></div>
     <label class="chk"><input type="checkbox" id="x-open">未是正だけ出す</label>
     <p class="hint" id="x-count" style="margin:0"></p>
-    <div class="acts"><button type="button" class="btn" data-x>やめる</button><button class="btn" data-mode="save">保存</button>${canShareFiles() ? '<button class="btn primary" data-mode="share">送る（LINE・メール）</button>' : ''}</div>
+    <div class="acts"><button type="button" class="btn" data-x>やめる</button>${kind === 'img' ? '<button class="btn primary" data-mode="save">画像を作る</button>' : `<button class="btn" data-mode="save">保存</button>${canShareFiles() ? '<button class="btn primary" data-mode="share">送る（LINE・メール）</button>' : ''}`}</div>
   </form>`;
   m.hidden = false;
   const count = () => { $('#x-count').textContent = `${picked().length}件を出力します`; };
@@ -1649,7 +1650,7 @@ function exportDialog(kind) {
     const pins = picked(), t = tag(), share = e.submitter?.dataset.mode === 'share';
     m.hidden = true;
     if (!pins.length) return toast('出力する指摘がありません');
-    kind === 'report' ? exportReport(pins, t, share) : exportCsv(pins, t, share);
+    kind === 'report' ? exportReport(pins, t, share) : kind === 'img' ? exportImages(pins, t) : exportCsv(pins, t, share);
   };
 }
 function exportCsv(sel, tag, share) {
@@ -1677,15 +1678,7 @@ async function exportReport(sel, tag, share) {
     let plans = '';
     for (const sh of insp.sheets || []) {
       const sp = pins.filter(p => p.sheetId === sh.id); if (!sp.length) continue;
-      const r = await imgData(sh.img, 2200); if (!r) continue;
-      const g = r.c.getContext('2d'), rad = Math.max(13, r.c.width * 0.011);
-      for (const p of sp) {
-        const x = p.x * r.c.width, y = p.y * r.c.height;
-        g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fillStyle = COL[p.status]; g.fill(); g.lineWidth = rad * 0.18; g.strokeStyle = '#fff'; g.stroke();
-        g.fillStyle = '#fff'; g.font = `bold ${rad * 1.05}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(num(p), x, y + rad * 0.05);
-        const dt = defectText(p);
-        if (dt) { g.font = `bold ${rad * 0.95}px sans-serif`; g.textAlign = 'left'; g.lineWidth = rad * 0.35; g.strokeStyle = '#fff'; g.lineJoin = 'round'; g.strokeText(dt, x + rad * 1.3, y); g.fillStyle = COL[p.status]; g.fillText(dt, x + rad * 1.3, y); }
-      }
+      const r = await planWithPins(sh, sp, num); if (!r) continue;
       plans += `<section class="plan"><div class="ph-head"><h2>${esc(sh.name)}</h2><span>${esc(insp.name)}　検査日 ${esc(insp.date || '')}　検査者 ${esc(insp.inspector || '')}</span></div><img src="${r.url()}"></section>`;
     }
     /* 指摘一覧は2段組（写真ありでA4に8件、左の列→右の列の順）。並びは一覧と同じ（部屋ごと／分類ごと）。写真がない指摘は詰めて入る */
@@ -1732,6 +1725,172 @@ ${rows ? `<div class="list">${rows}</div>` : '<p>指摘はありません</p>'}
     busy();
     await saveFile(fileBase() + (tag ? '_' + tag : '') + '_報告書.html',new Blob([html], { type: 'text/html' }), share);
   } catch (e) { busy(); console.error(e); toast('報告書を作成できませんでした'); }
+}
+
+/* 図面にピン番号と症状を描きこむ（HTML報告書・画像報告書で共通） */
+async function planWithPins(sh, sp, num) {
+  const r = await imgData(sh.img, 2200); if (!r) return null;
+  const g = r.c.getContext('2d'), rad = Math.max(13, r.c.width * 0.011);
+  for (const p of sp) {
+    const x = p.x * r.c.width, y = p.y * r.c.height;
+    g.beginPath(); g.arc(x, y, rad, 0, Math.PI * 2); g.fillStyle = COL[p.status]; g.fill(); g.lineWidth = rad * 0.18; g.strokeStyle = '#fff'; g.stroke();
+    g.fillStyle = '#fff'; g.font = `bold ${rad * 1.05}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(num(p), x, y + rad * 0.05);
+    const dt = defectText(p);
+    if (dt) { g.font = `bold ${rad * 0.95}px sans-serif`; g.textAlign = 'left'; g.lineWidth = rad * 0.35; g.strokeStyle = '#fff'; g.lineJoin = 'round'; g.strokeText(dt, x + rad * 1.3, y); g.fillStyle = COL[p.status]; g.fillText(dt, x + rad * 1.3, y); }
+  }
+  return r;
+}
+
+/* ---------- 報告書を画像で保存（KIZUKU用）：A4を1ページずつJPEGにする。スマホからはPDFを上げられないため ---------- */
+const IMG_FONT = '"BIZ UDPGothic","Yu Gothic","Hiragino Sans","Hiragino Kaku Gothic ProN","Meiryo",sans-serif';
+/* 色や太さの違う文字を続けて書き、幅で折り返す。runs=[{t,size,bold,color}] → 行の配列 */
+function wrapRuns(g, runs, maxW) {
+  const lines = [[]]; let w = 0;
+  for (const r of runs) {
+    if (r.br) { lines.push([]); w = 0; continue; }
+    g.font = `${r.bold ? 'bold ' : ''}${r.size}px ${IMG_FONT}`;
+    let cur = '';
+    for (const ch of String(r.t)) {
+      const cw = g.measureText(ch).width;
+      if (w + cw > maxW && (cur || lines.at(-1).length)) { if (cur) lines.at(-1).push({ ...r, t: cur }); lines.push([]); w = 0; cur = ''; }
+      cur += ch; w += cw;
+    }
+    if (cur) lines.at(-1).push({ ...r, t: cur });
+  }
+  return lines.map(segs => ({ segs, h: Math.round(Math.max(18, ...segs.map(s => s.size)) * 1.4) }));
+}
+function drawLines(g, lines, x, y) {
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  for (const l of lines) {
+    let cx = x; const base = y + l.h * 0.78;
+    for (const s of l.segs) { g.font = `${s.bold ? 'bold ' : ''}${s.size}px ${IMG_FONT}`; g.fillStyle = s.color || '#16212e'; g.fillText(s.t, cx, base); cx += g.measureText(s.t).width; }
+    y += l.h;
+  }
+  return y;
+}
+async function exportImages(sel, tag) {
+  const insp = S.cur, pins = sortPins([...sel]), num = pinNums(), c = countsOf(pins);
+  const PW = 1240, PH = 1754, M = 56;
+  const meas = document.createElement('canvas').getContext('2d');
+  const title = `${tplOf(insp).label} 指摘一覧${tag ? `（${tag.replace('_', ' ')}）` : ''}`;
+  const info = `現場名 ${insp.name}　検査日 ${insp.date || ''}　検査者 ${insp.inspector || ''}　出力日 ${new Date().toLocaleDateString('ja-JP')}`;
+  const cnt = `全${pins.length}件（未是正${c.open}・是正済${c.fixed}・確認済${c.ok}）`;
+  /* どのページにも同じ見出しを入れる（KIZUKUでは1枚ずつ見るため） */
+  const header = (g, w) => {
+    let y = drawLines(g, wrapRuns(g, [{ t: title, size: 34, bold: true }], w - M * 2), M, M - 6);
+    y = drawLines(g, wrapRuns(g, [{ t: info, size: 20 }, { br: 1 }, { t: cnt, size: 20, color: '#5b6878' }], w - M * 2), M, y + 2);
+    g.fillStyle = '#16212e'; g.fillRect(M, y + 6, w - M * 2, 3);
+    return y + 22;
+  };
+  const pages = []; /* {w,h,draw(g, top)} */
+  try {
+    busy('画像を作成中…');
+    /* 図面のページ：横長の図面は横向きのページにする */
+    for (const sh of insp.sheets || []) {
+      const sp = pins.filter(p => p.sheetId === sh.id); if (!sp.length) continue;
+      const r = await planWithPins(sh, sp, num); if (!r) continue;
+      const land = r.c.width > r.c.height, w = land ? PH : PW, h = land ? PW : PH;
+      pages.push({ w, h, draw: (g, top) => {
+        drawLines(g, wrapRuns(g, [{ t: sh.name, size: 26, bold: true }], w - M * 2), M, top);
+        const y0 = top + 44, bw = w - M * 2, bh = h - M - y0, k = Math.min(bw / r.c.width, bh / r.c.height);
+        const dw = r.c.width * k, dh = r.c.height * k;
+        g.drawImage(r.c, M + (bw - dw) / 2, y0, dw, dh); g.strokeStyle = '#bbb'; g.lineWidth = 2; g.strokeRect(M + (bw - dw) / 2, y0, dw, dh);
+      } });
+    }
+    /* 指摘一覧：2段組。カードの高さを先に測って、左の列→右の列→次のページと詰める */
+    const GAP = 24, CW = (PW - M * 2 - GAP) / 2, PAD = 14, NO = 36, SIDE = 70, PHH = 170;
+    const cards = []; let i = 0;
+    for (const p of pins) {
+      busy(`画像を作成中… 写真 ${++i}/${pins.length}`);
+      const load = async kind => { const a = []; for (const x of (p.photos || []).filter(x => x.kind === kind)) { const r = await imgData(x.id, 600); if (r) a.push(r.c); } return a; };
+      const groups = [['指摘写真', await load('before')], ['是正後', await load('after')]].filter(([, a]) => a.length);
+      const dates = [p.fixedAt ? '是正 ' + fmtDate(p.fixedAt) : '', p.okAt ? '確認 ' + fmtDate(p.okAt) : ''].filter(Boolean).join('　');
+      const sheet = (insp.sheets?.length > 1 && insp.sheets.find(s => s.id === p.sheetId)?.name) || '';
+      const runs = [];
+      if (groupOf(p) !== NO_PLACE) runs.push({ t: groupOf(p), size: 22, bold: true });
+      if (sheet) runs.push({ t: (groupOf(p) !== NO_PLACE ? '　' : '') + sheet, size: 17, color: '#5b6878' });
+      if (runs.length) runs.push({ br: 1 });
+      runs.push({ t: pinTitle(p) + ' ', size: 20 }, { t: defectText(p), size: 20, bold: true, color: '#d23a2a' });
+      if (p.memo) runs.push({ br: 1 }, { t: p.memo, size: 17, color: '#5b6878' });
+      if (dates) runs.push({ br: 1 }, { t: dates, size: 17, color: '#5b6878' });
+      const tx = PAD + NO + 10, tw = CW - tx - PAD - SIDE;
+      const lines = wrapRuns(meas, runs, tw);
+      const headH = Math.max(lines.reduce((s, l) => s + l.h, 0), 24 + 6 + 60);
+      /* 写真は横一列。入りきらなければ全体を縮める */
+      const pw = CW - PAD * 2, gapP = 6, gapG = 14;
+      const nat = groups.map(([, a]) => a.map(cv => Math.min(PHH * cv.width / cv.height, 240)));
+      const total = nat.flat().reduce((s, v) => s + v, 0) + gapP * Math.max(0, nat.flat().length - groups.length) + gapG * Math.max(0, groups.length - 1);
+      const k = total > pw ? pw / total : 1, ph = PHH * k;
+      const h = PAD + headH + (groups.length ? 10 + 22 + ph : 0) + PAD;
+      cards.push({ h, draw: (g, x, y) => {
+        g.strokeStyle = '#b9c2cc'; g.lineWidth = 2; g.beginPath(); g.roundRect(x, y, CW, h, 10); g.stroke();
+        g.fillStyle = COL[p.status]; g.beginPath(); g.arc(x + PAD + NO / 2, y + PAD + NO / 2, NO / 2, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#fff'; g.font = `bold 20px ${IMG_FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(num(p), x + PAD + NO / 2, y + PAD + NO / 2 + 1);
+        drawLines(g, lines, x + tx, y + PAD - 2);
+        g.textAlign = 'right'; g.textBaseline = 'top'; g.font = `bold 20px ${IMG_FONT}`; g.fillStyle = COL[p.status]; g.fillText(ST[p.status], x + CW - PAD, y + PAD);
+        const bx = x + CW - PAD - 60, by = y + PAD + 30; g.strokeStyle = '#888'; g.lineWidth = 2; g.strokeRect(bx, by, 60, 60);
+        g.fillStyle = '#888'; g.font = `14px ${IMG_FONT}`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('確認印', bx + 30, by + 30);
+        let px = x + PAD; const py = y + PAD + headH + 10;
+        groups.forEach(([lbl, a], gi) => {
+          g.textAlign = 'left'; g.textBaseline = 'top'; g.fillStyle = '#5b6878'; g.font = `bold 16px ${IMG_FONT}`; g.fillText(lbl, px, py);
+          a.forEach((cv, j) => {
+            const iw = nat[gi][j] * k, s = Math.max(iw / cv.width, ph / cv.height), sw = iw / s, sh2 = ph / s; /* 枠いっぱいに切り抜き（object-fit:cover） */
+            g.drawImage(cv, (cv.width - sw) / 2, (cv.height - sh2) / 2, sw, sh2, px, py + 22, iw, ph);
+            g.strokeStyle = '#ccc'; g.lineWidth = 1; g.strokeRect(px, py + 22, iw, ph);
+            px += iw + gapP;
+          });
+          px += gapG - gapP;
+        });
+      } });
+    }
+    /* 列に詰める。見出しの高さはページ共通なので先に測る */
+    const topY = header(meas, PW);
+    let page = null, col = 0, y = 0;
+    const newPage = () => { page = { w: PW, h: PH, cards: [] }; pages.push(page); col = 0; y = topY; };
+    for (const cd of cards) {
+      if (!page || y + cd.h > PH - M) {
+        if (page && col === 0 && page.cards.length) { col = 1; y = topY; }
+        else newPage();
+        if (y + cd.h > PH - M && page.cards.length) newPage();
+      }
+      page.cards.push({ cd, x: M + col * (CW + GAP), y }); y += cd.h + 14;
+    }
+    for (const pg of pages) if (pg.cards) pg.draw = g => pg.cards.forEach(({ cd, x, y }) => cd.draw(g, x, y));
+    if (!pages.length) { busy(); return toast('出力する指摘がありません'); }
+    /* 描いてJPEGにする */
+    const files = [], base = fileBase() + (tag ? '_' + tag : '') + '_報告書';
+    for (const [n, pg] of pages.entries()) {
+      busy(`画像を作成中… ${n + 1}/${pages.length}ページ`);
+      const cv = document.createElement('canvas'); cv.width = pg.w; cv.height = pg.h;
+      const g = cv.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, pg.w, pg.h);
+      const top = header(g, pg.w); pg.draw(g, top);
+      g.fillStyle = '#5b6878'; g.font = `18px ${IMG_FONT}`; g.textAlign = 'right'; g.textBaseline = 'bottom'; g.fillText(`${n + 1} / ${pages.length}`, pg.w - M, pg.h - 18);
+      files.push(new File([await canvasBlob(cv, 0.85)], `${base}_${String(n + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
+    }
+    busy();
+    saveImages(files);
+  } catch (e) { busy(); console.error(e); toast('画像を作成できませんでした'); }
+}
+/* スマホ：共有メニューの「画像を保存」で写真に入る（iPhone）。PC：1枚ずつダウンロード */
+function saveImages(files) {
+  let share = false;
+  try { share = !!navigator.canShare?.({ files }); } catch {}
+  if (!share) {
+    (async () => { for (const f of files) { await saveFile(f.name, f); await new Promise(r => setTimeout(r, 400)); } })();
+    return;
+  }
+  const m = $('#modal');
+  m.innerHTML = `<div class="dlg"><h3>${files.length}枚できました</h3>
+    <p class="hint" style="margin:0">「写真に保存」を押して、出てきたメニューの<b>「${files.length > 1 ? files.length + '枚の画像を保存' : '画像を保存'}」</b>を選ぶと、スマホの写真に入ります。あとはKIZUKUで写真としてアップしてください。</p>
+    <div class="acts"><button type="button" class="btn" data-x>やめる</button><button type="button" class="btn primary" data-sh>写真に保存・送る</button></div></div>`;
+  m.hidden = false;
+  m.onclick = async e => {
+    if (e.target.closest('[data-x]')) { m.hidden = true; return; }
+    if (!e.target.closest('[data-sh]')) return;
+    m.hidden = true;
+    try { await navigator.share({ files }); }
+    catch (err) { if (err?.name !== 'AbortError') { toast('共有できなかったので保存します'); for (const f of files) await saveFile(f.name, f); } }
+  };
 }
 
 /* ---------- サンプル ---------- */
